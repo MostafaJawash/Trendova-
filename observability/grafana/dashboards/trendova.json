@@ -1,0 +1,36 @@
+{
+  "uid":"trendova-observability","title":"Trendova - Is the system fine?","tags":["trendova","req6"],
+  "timezone":"browser","refresh":"5s","schemaVersion":40,"version":4,"time":{"from":"now-15m","to":"now"},
+  "templating":{"list":[{"name":"instance","type":"query","datasource":{"type":"prometheus","uid":"prometheus"},"query":{"query":"label_values(http_requests_total, instance)"},"includeAll":true,"multi":true}]},
+  "panels":[
+    {"id":1,"type":"timeseries","title":"Queue size and consumers","description":"Are order emails waiting, dead-lettered, or missing consumers?","datasource":{"type":"prometheus","uid":"prometheus"},"targets":[
+      {"refId":"A","expr":"sum(rabbitmq_queue_messages_ready{queue=~\"email.order_created|email.dead\"}) by (queue)"},
+      {"refId":"B","expr":"sum(rabbitmq_queue_messages_unacked{queue=~\"email.order_created|email.dead\"}) by (queue)"},
+      {"refId":"C","expr":"sum(rabbitmq_queue_consumers{queue=\"email.order_created\"})"}],"gridPos":{"x":0,"y":0,"w":12,"h":8}},
+    {"id":2,"type":"timeseries","title":"5xx error percentage and count","description":"What percentage and how many requests fail at the server?","datasource":{"type":"prometheus","uid":"prometheus"},"targets":[
+      {"refId":"A","expr":"100 * sum(rate(http_requests_total{status=~\"5..\"}[1m])) / clamp_min(sum(rate(http_requests_total[1m])), 0.001)"},
+      {"refId":"B","expr":"100 * sum(rate(http_requests_total{status=~\"5..\"}[5m])) / clamp_min(sum(rate(http_requests_total[5m])), 0.001)"},
+      {"refId":"C","expr":"sum(increase(http_requests_total{status=~\"5..\"}[5m]))"}],"gridPos":{"x":12,"y":0,"w":12,"h":8}},
+    {"id":3,"type":"timeseries","title":"Response time p50/p95/p99","description":"How slow are typical and tail requests? p95 is primary; never the average.","datasource":{"type":"prometheus","uid":"prometheus"},"targets":[
+      {"refId":"A","expr":"histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket[5m])) by (le))"},
+      {"refId":"B","expr":"histogram_quantile(0.50, sum(rate(http_request_duration_seconds_bucket[5m])) by (le))"},
+      {"refId":"C","expr":"histogram_quantile(0.99, sum(rate(http_request_duration_seconds_bucket[5m])) by (le))"},
+      {"refId":"D","expr":"histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket[5m])) by (le, route))"}],"gridPos":{"x":0,"y":8,"w":12,"h":8}},
+    {"id":4,"type":"timeseries","title":"Requests/s per app instance","description":"Is nginx distributing traffic across all three API instances?","datasource":{"type":"prometheus","uid":"prometheus"},"targets":[
+      {"refId":"A","expr":"sum(rate(http_requests_total{instance=~\"$instance\"}[1m])) by (instance)"}],"gridPos":{"x":12,"y":8,"w":12,"h":8}},
+    {"id":5,"type":"stat","title":"Service health","description":"Can Prometheus reach every API, worker and RabbitMQ endpoint, and can the blackbox probe reach inventory?","datasource":{"type":"prometheus","uid":"prometheus"},"targets":[
+      {"refId":"A","expr":"up{job=~\"app|worker|rabbitmq\"}"},{"refId":"B","expr":"probe_success{job=\"inventory\"}","legendFormat":"inventory TCP probe"}],"gridPos":{"x":0,"y":16,"w":8,"h":6}},
+    {"id":6,"type":"timeseries","title":"Worker email outcomes/min","description":"How many emails succeed or fail each minute?","datasource":{"type":"prometheus","uid":"prometheus"},"targets":[
+      {"refId":"A","expr":"sum(increase(emails_total[1m])) by (result)"}],"gridPos":{"x":8,"y":16,"w":8,"h":6}},
+    {"id":7,"type":"table","title":"Active alerts","description":"Which actionable conditions currently require attention?","datasource":{"type":"prometheus","uid":"prometheus"},"targets":[
+      {"refId":"A","expr":"ALERTS{alertstate=\"firing\"}","format":"table","instant":true}],"gridPos":{"x":16,"y":16,"w":8,"h":6}},
+    {"id":8,"type":"stat","title":"Total requests executed","description":"How many HTTP requests have all current API instances handled since their latest start?","datasource":{"type":"prometheus","uid":"prometheus"},"targets":[
+      {"refId":"A","expr":"sum(http_requests_total)","instant":true}],"options":{"reduceOptions":{"calcs":["lastNotNull"],"fields":"","values":false},"orientation":"auto","textMode":"auto","colorMode":"value","graphMode":"none","justifyMode":"auto"},"gridPos":{"x":0,"y":22,"w":8,"h":6}},
+    {"id":9,"type":"bargauge","title":"Total requests per app instance","description":"How many requests has each API instance handled since its latest start? This makes cumulative load balance explicit.","datasource":{"type":"prometheus","uid":"prometheus"},"targets":[
+      {"refId":"A","expr":"sum(http_requests_total{instance=~\"$instance\"}) by (instance)","legendFormat":"{{instance}}","instant":true}],"options":{"orientation":"horizontal","reduceOptions":{"calcs":["lastNotNull"],"fields":"","values":false},"displayMode":"gradient","showUnfilled":true,"valueMode":"color"},"gridPos":{"x":8,"y":22,"w":16,"h":6}},
+    {"id":10,"type":"stat","title":"Requests in selected time range","description":"How many HTTP requests were executed within the currently selected Grafana time range?","datasource":{"type":"prometheus","uid":"prometheus"},"targets":[
+      {"refId":"A","expr":"sum(increase(http_requests_total[$__range]))","instant":true}],"options":{"reduceOptions":{"calcs":["lastNotNull"],"fields":"","values":false},"orientation":"auto","textMode":"auto","colorMode":"value","graphMode":"none","justifyMode":"auto"},"gridPos":{"x":0,"y":28,"w":8,"h":6}},
+    {"id":11,"type":"bargauge","title":"Requests in selected time range per app","description":"How many requests did each API instance execute within the currently selected Grafana time range?","datasource":{"type":"prometheus","uid":"prometheus"},"targets":[
+      {"refId":"A","expr":"sum(increase(http_requests_total{instance=~\"$instance\"}[$__range])) by (instance)","legendFormat":"{{instance}}","instant":true}],"options":{"orientation":"horizontal","reduceOptions":{"calcs":["lastNotNull"],"fields":"","values":false},"displayMode":"gradient","showUnfilled":true,"valueMode":"color"},"gridPos":{"x":8,"y":28,"w":16,"h":6}}
+  ]
+}

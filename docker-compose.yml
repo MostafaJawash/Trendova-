@@ -21,6 +21,7 @@ x-app-env: &app-env
   SMTP_PASSWORD: ${SMTP_PASSWORD:-}
   SMTP_FROM: ${SMTP_FROM:-noreply@trendova.local}
   SMTP_STARTTLS: ${SMTP_STARTTLS:-false}
+  SMTP_SSL: ${SMTP_SSL:-false}
   PUSHER_APP_ID: ${PUSHER_APP_ID:-trendova}
   PUSHER_KEY: ${PUSHER_KEY:-trendova-key}
   PUSHER_SECRET: ${PUSHER_SECRET:-trendova-secret}
@@ -112,6 +113,8 @@ services:
     environment:
       RABBITMQ_DEFAULT_USER: trendova
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-trendova-local-password}
+    command: ["sh", "-c", "rabbitmq-plugins enable --offline rabbitmq_prometheus && rabbitmq-server"]
+    expose: ["15692"]
     ports: ["5672:5672", "15672:15672"]
     volumes:
       - rabbitmq_data:/var/lib/rabbitmq
@@ -129,6 +132,13 @@ services:
       USE_READ_REPLICA: ${USE_READ_REPLICA:-true}
       CACHE_ENABLED: ${CACHE_ENABLED:-true}
       ETAG_ENABLED: ${ETAG_ENABLED:-true}
+      # Safe automated default: Req 6 fault tests never send to a real mailbox.
+      SMTP_HOST: ${WORKER_SMTP_HOST:-mailpit}
+      SMTP_PORT: ${WORKER_SMTP_PORT:-1025}
+      SMTP_USER: ${WORKER_SMTP_USER:-}
+      SMTP_PASSWORD: ${WORKER_SMTP_PASSWORD:-}
+      SMTP_STARTTLS: ${WORKER_SMTP_STARTTLS:-false}
+      SMTP_SSL: ${WORKER_SMTP_SSL:-false}
     depends_on:
       app:
         condition: service_healthy
@@ -140,6 +150,7 @@ services:
       interval: 10s
       timeout: 3s
       retries: 10
+    expose: ["9100"]
   soketi:
     image: quay.io/soketi/soketi:1.6-16-alpine
     environment:
@@ -221,6 +232,50 @@ services:
     depends_on:
       inventory-db:
         condition: service_healthy
+  # ---- Requirement 6 observability stack (enabled only by profile "obs") ----
+  prometheus:
+    image: prom/prometheus:v3.2.1
+    profiles: ["obs"]
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus", "--storage.tsdb.retention.time=2d"]
+    volumes: ["./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro", "./observability/rules.yml:/etc/prometheus/rules.yml:ro", "prometheus_data:/prometheus"]
+    ports: ["9090:9090"]
+    depends_on: [app, worker, rabbitmq, blackbox-exporter]
+    healthcheck: {test: ["CMD", "wget", "-q", "-O-", "http://localhost:9090/-/healthy"], interval: 10s, timeout: 5s, retries: 20, start_period: 30s}
+    deploy: {resources: {limits: {memory: 512M}}}
+  alertmanager:
+    image: prom/alertmanager:v0.28.1
+    profiles: ["obs"]
+    command: ["--config.file=/etc/alertmanager/alertmanager.yml", "--storage.path=/alertmanager"]
+    volumes: ["./observability/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro"]
+    ports: ["9093:9093"]
+    healthcheck: {test: ["CMD", "wget", "-q", "-O-", "http://localhost:9093/-/healthy"], interval: 10s, timeout: 5s, retries: 20, start_period: 30s}
+  grafana:
+    image: grafana/grafana:11.5.2
+    profiles: ["obs"]
+    environment: {GF_SECURITY_ADMIN_PASSWORD: "${GRAFANA_ADMIN_PASSWORD:?Set GRAFANA_ADMIN_PASSWORD in .env}", GF_AUTH_ANONYMOUS_ENABLED: "true", GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer}
+    volumes: ["grafana_data:/var/lib/grafana", "./observability/grafana/provisioning:/etc/grafana/provisioning:ro", "./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro"]
+    ports: ["3000:3000"]
+    depends_on: [prometheus, loki]
+    healthcheck: {test: ["CMD-SHELL", "wget -q -O- http://localhost:3000/api/health | grep -q ok"], interval: 10s, timeout: 5s, retries: 20, start_period: 45s}
+  loki:
+    image: grafana/loki:3.4.2
+    profiles: ["obs"]
+    command: ["-config.file=/etc/loki/config.yml"]
+    volumes: ["./observability/loki.yml:/etc/loki/config.yml:ro"]
+    ports: ["3100:3100"]
+    deploy: {resources: {limits: {memory: 384M}}}
+  promtail:
+    image: grafana/promtail:3.4.2
+    profiles: ["obs"]
+    command: ["-config.file=/etc/promtail/config.yml"]
+    volumes: ["./observability/promtail.yml:/etc/promtail/config.yml:ro", "/var/run/docker.sock:/var/run/docker.sock:ro", "/var/lib/docker/containers:/var/lib/docker/containers:ro"]
+    depends_on: [loki]
+  blackbox-exporter:
+    image: prom/blackbox-exporter:v0.26.0
+    profiles: ["obs"]
+    command: ["--config.file=/etc/blackbox/config.yml"]
+    volumes: ["./observability/blackbox.yml:/etc/blackbox/config.yml:ro"]
+
   # ---- A/B variants for interleaved benchmarks (profile "ab"); same databases, different code/flags ----
   # app-v0: image built from the last commit BEFORE any Req 3 change (scripts/ab_build.py).
   app-v0:
@@ -274,8 +329,13 @@ services:
       REQ3_DB_URL: mysql+pymysql://root:${DATABASE_PASSWORD}@db:3306/${DATABASE_NAME:-ecommerce}
       INVENTORY_GRPC_ADDR: inventory-service:50051
       INVENTORY_MODE: fake
+      RABBITMQ_URL: amqp://trendova:${RABBITMQ_PASSWORD:-trendova-local-password}@rabbitmq:5672/%2F
       COMPOSE_PROJECT_NAME: trendova-req3
       PYTHONDONTWRITEBYTECODE: "1"
+      PROMETHEUS_URL: http://prometheus:9090
+      ALERTMANAGER_URL: http://alertmanager:9093
+      GRAFANA_URL: http://grafana:3000
+      LOKI_URL: http://loki:3100
     volumes:
       - ./tests:/app/tests
       - ./pytest.ini:/app/pytest.ini
@@ -305,3 +365,5 @@ volumes:
   mysql_replica_data:
   inventory_pg_data:
   rabbitmq_data:
+  prometheus_data:
+  grafana_data:

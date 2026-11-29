@@ -1,0 +1,23 @@
+groups:
+  - name: trendova
+    rules:
+      - alert: HighErrorRate
+        expr: (sum(rate(http_requests_total{status=~"5.."}[1m])) / sum(rate(http_requests_total[1m]))) > 0.05 and sum(rate(http_requests_total[1m])) > 1
+        for: 30s
+        labels: {severity: critical}
+        annotations: {summary: "High API error rate", description: "More than 5% of API requests are 5xx for 30 seconds with at least 1 req/s."}
+      - alert: QueueBacklog
+        expr: rabbitmq_queue_messages_ready{queue="email.order_created"} > 20
+        for: 30s
+        labels: {severity: warning}
+        annotations: {summary: "Email queue is filling", description: "More than 20 order emails have waited for 30 seconds."}
+      - alert: ServiceDown
+        expr: (up{job=~"app|worker|rabbitmq"} == 0) or (probe_success{job="inventory"} == 0)
+        for: 20s
+        labels: {severity: critical}
+        annotations: {summary: "Trendova service is down", description: "Prometheus cannot reach {{ $labels.job }} {{ $labels.instance }} for 20 seconds."}
+      - alert: DeadLetterGrowing
+        expr: increase(rabbitmq_queue_messages_published_total{queue="email.dead"}[5m]) > 0 or increase(messages_to_dlq_total[5m]) > 0
+        for: 15s
+        labels: {severity: warning}
+        annotations: {summary: "Dead-letter queue is growing", description: "At least one email entered the dead-letter queue in five minutes."}
