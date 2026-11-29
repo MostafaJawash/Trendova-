@@ -4,6 +4,8 @@ from dataclasses import dataclass
 import logging, time
 from threading import RLock
 from app.core.config import settings
+from app.core.logging_json import correlation_id, log_extra
+from app.core.observability import GRPC_CALLS, GRPC_DURATION, INSTANCE
 log = logging.getLogger(__name__)
 class InventoryUnavailableError(Exception): pass
 from contextvars import ContextVar
@@ -61,15 +63,28 @@ class GrpcInventoryGateway(InventoryGateway):
  def _request(self,name,**kwargs):return kwargs if self.pb2 is None else getattr(self.pb2,name)(**kwargs)
  def _rpc(self,call,request,timeout=None):
   _count_rpc()
-  try:return call(request,timeout=self.timeout if timeout is None else timeout)
+  name=getattr(call,'_method',b'unknown');name=name.decode() if isinstance(name,bytes) else str(name);name=name.rsplit('/',1)[-1]
+  started=time.perf_counter();status='ok'
+  try:
+   rpc_timeout=self.timeout if timeout is None else timeout
+   try:result=call(request,timeout=rpc_timeout,metadata=(('x-correlation-id',correlation_id.get()),))
+   except TypeError as exc:
+    # Lightweight unit-test stubs from Requirements 1-5 predate metadata support.
+    if 'metadata' not in str(exc):raise
+    result=call(request,timeout=rpc_timeout)
+   return result
   except Exception as exc:
    code=getattr(exc,'code',lambda:None)()
+   status=getattr(code,'name',None) or type(exc).__name__
    try:
     import grpc
     transport=code in (grpc.StatusCode.UNAVAILABLE,grpc.StatusCode.DEADLINE_EXCEEDED)
    except ImportError:transport=code is not None
    if transport or code is not None:raise InventoryUnavailableError('Warehouse request failed') from exc
    raise
+  finally:
+   duration=time.perf_counter()-started;GRPC_CALLS.labels(name,status,INSTANCE).inc();GRPC_DURATION.labels(name,INSTANCE).observe(duration)
+   log.info('Inventory RPC',extra=log_extra('grpc_call',rpc=name,status=status,duration_ms=round(duration*1000,3)))
  def get_quantity(self,product_id):
   r=self._rpc(self.stub.GetQuantity,self._request('GetQuantityRequest',product_id=int(product_id)))
   return int(getattr(r,'available',r.get('available',0) if isinstance(r,dict) else 0))

@@ -9,7 +9,7 @@ from app.core.config import settings
 from app.modules.orders import repository
 
 router=APIRouter(prefix='/broadcasting',tags=['broadcasting'])
-@router.post('/auth')
+@router.post('/auth',summary='Authorize a private real-time channel',description='Checks order ownership or administrator role and returns a signed Pusher-compatible channel authorization.',responses={code:{'description':text} for code,text in ((401,'Authentication required'),(403,'Forbidden'),(404,'Not found'),(409,'Conflict'),(422,'Validation error'),(429,'Too many requests'),(503,'Service unavailable'))})
 async def auth(request:Request, auth=Depends(current), db:Session=Depends(get_db)):
     data=await (request.json() if 'application/json' in request.headers.get('content-type','') else request.form())
     socket_id=str(data.get('socket_id','')); channel=str(data.get('channel_name',''))
