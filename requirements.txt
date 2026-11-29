@@ -32,3 +32,4 @@ grpcio-tools==1.67.1
 protobuf==5.28.3
 redis==5.2.1
 pika==1.3.2
+prometheus-client==0.21.1
