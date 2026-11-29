@@ -1,0 +1,86 @@
+services:
+  zabbix-db:
+    image: postgres:16.8-alpine
+    environment:
+      POSTGRES_USER: zabbix
+      POSTGRES_DB: zabbix
+      POSTGRES_PASSWORD: ${ZABBIX_DB_PASSWORD:?Set ZABBIX_DB_PASSWORD in .env}
+    volumes:
+      - zabbix_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U zabbix -d zabbix"]
+      interval: 15s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
+    mem_limit: 512m
+
+  zabbix-server:
+    image: zabbix/zabbix-server-pgsql:ubuntu-7.0.16
+    depends_on:
+      zabbix-db:
+        condition: service_healthy
+    environment:
+      DB_SERVER_HOST: zabbix-db
+      POSTGRES_USER: zabbix
+      POSTGRES_DB: zabbix
+      POSTGRES_PASSWORD: ${ZABBIX_DB_PASSWORD:?Set ZABBIX_DB_PASSWORD in .env}
+      ZBX_CACHESIZE: 64M
+    ports:
+      - "10051:10051"
+    healthcheck:
+      test: ["CMD-SHELL", "zabbix_server -R config_cache_reload >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 120s
+    mem_limit: 512m
+
+  zabbix-web:
+    image: zabbix/zabbix-web-nginx-pgsql:ubuntu-7.0.16
+    depends_on:
+      zabbix-server:
+        condition: service_healthy
+    environment:
+      ZBX_SERVER_HOST: zabbix-server
+      DB_SERVER_HOST: zabbix-db
+      POSTGRES_USER: zabbix
+      POSTGRES_DB: zabbix
+      POSTGRES_PASSWORD: ${ZABBIX_DB_PASSWORD:?Set ZABBIX_DB_PASSWORD in .env}
+      PHP_TZ: Asia/Damascus
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:8080/api_jsonrpc.php || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 120s
+    mem_limit: 256m
+
+  # Start this profile only when ZABBIX_DOCKER_SOCKET=on. It has no host mounts
+  # except the read-only Docker socket; no OS templates are provisioned.
+  zabbix-agent2:
+    image: zabbix/zabbix-agent2:ubuntu-7.0.16
+    profiles: ["zabbix-docker"]
+    depends_on:
+      zabbix-server:
+        condition: service_healthy
+    environment:
+      ZBX_HOSTNAME: trendova-docker-readonly
+      ZBX_SERVER_HOST: zabbix-server
+      ZBX_ACTIVE_ALLOW: "false"
+      ZBX_PASSIVE_ALLOW: "true"
+      ZBX_PLUGINS_DOCKER_ENDPOINT: unix:///var/run/docker.sock
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    mem_limit: 128m
+
+networks:
+  default:
+    external: true
+    name: trendova-req3_default
+
+volumes:
+  zabbix_postgres_data:
+    name: trendova-req3_zabbix_postgres_data
