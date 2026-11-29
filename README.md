@@ -2,6 +2,10 @@
 
 FastAPI e-commerce API for Requirement 1. All business routes use `/api/v1`; `/health` is public. Swagger UI is at `/docs` and the OpenAPI JSON is at `/openapi.json`.
 
+## Requirement 6: Monitoring and observability
+
+Run `make obs-up` (or the exact command in `docs/req6/RUN_GUIDE_AR.md`) for the provisioned monitoring stack and three API/worker replicas. Grafana is at http://localhost:3000, Prometheus at http://localhost:9090, Alertmanager at http://localhost:9093, Loki at http://localhost:3100, and Mailpit at http://localhost:8025. API metrics are blocked by nginx and scraped only on the internal network.
+
 ## Run
 
 1. Copy `.env.example` to `.env`. Set a random `SECRET_KEY`, `DATABASE_PASSWORD`, and `ADMIN_PASSWORD` before starting. The defaults in the example are placeholders.
@@ -115,3 +119,7 @@ The default `EMAIL_DELIVERY_MODE=queue` writes an email event to the transaction
 ## Requirement 5 - scaling
 
 Nginx is the only public API entry at `http://localhost:8000`; application containers do not publish host ports. Start three API and email-worker replicas with `docker compose --profile test up -d --build --scale app=3 --scale worker=3`. The Req 4 `app-inline` profile remains on port 8001. Inspect routing with `curl -i http://localhost:8000/health` (`X-Instance` and `X-Upstream-Addr`) and run `python scripts/load_500.py` for the 500-request evidence. Stop one replica with `docker stop trendova-req3-app-1`, then restore it with `docker start trendova-req3-app-1`. `make req5-down` preserves volumes.
+
+## Optional Zabbix
+
+Zabbix is an isolated, passive, read-only addition. The official monitoring stack remains Prometheus, Alertmanager, Grafana and Loki. See `docs/req6/ZABBIX_AR.md` for Arabic setup notes. Start only its separate compose file: `docker compose -p trendova-req3 -f docker-compose.zabbix.yml up -d`; it never modifies the main compose services.

@@ -7,6 +7,7 @@
 """
 import os
 import re
+import time
 import pytest
 from app.core import query_counter
 from tests.conftest import make_user
@@ -36,35 +37,59 @@ def busy_world(client):
 
 def _count(client, url, headers):
     query_counter.install(__import__('app.core.database', fromlist=['engine']).engine)
+    started = time.perf_counter()
     with query_counter.count_queries(any_thread=True) as log:
         r = client.get(BASE + url, headers=headers)
     assert r.status_code == 200, r.text
-    return log.count, r
+    return log.count, r, (time.perf_counter() - started) * 1000
+
+
+def _report_unit_timing(name, measurements):
+    """Print actual client-side timings alongside the N+1 statement counts.
+
+    Timings are informational: a unit-test SQLite/TestClient run is not a stable
+    performance benchmark.  The stable before/after comparison lives in the
+    V0/V1 interleaved A/B benchmark.
+    """
+    shown = ', '.join(
+        f'{key}: {count} SQL, {elapsed:.2f} ms'
+        for key, (count, elapsed) in measurements.items()
+    )
+    print(f'\n{name} measurements (current optimized code): {shown}')
 
 
 def test_list_query_count_is_constant_in_page_size(busy_world):
     w = busy_world
-    counts = {limit: _count(w['c'], f'/products?limit={limit}', w['h'])[0] for limit in (1, 5, 20, 36)}
+    results = {limit: _count(w['c'], f'/products?limit={limit}', w['h']) for limit in (1, 5, 20, 36)}
+    counts = {limit: result[0] for limit, result in results.items()}
+    _report_unit_timing('list (small -> large page)', {limit: (result[0], result[2]) for limit, result in results.items()})
     assert len(set(counts.values())) == 1, f'list statements grow with limit: {counts}'
 
 
 def test_my_orders_query_count_is_constant_in_page_size(busy_world):
     w = busy_world
-    counts = {limit: _count(w['c'], f'/orders?limit={limit}', w['h'])[0] for limit in (1, 5, 10, 14)}
+    results = {limit: _count(w['c'], f'/orders?limit={limit}', w['h']) for limit in (1, 5, 10, 14)}
+    counts = {limit: result[0] for limit, result in results.items()}
+    _report_unit_timing('my-orders (small -> large page)', {limit: (result[0], result[2]) for limit, result in results.items()})
     assert len(set(counts.values())) == 1, f'my-orders statements grow with limit: {counts}'
 
 
 def test_detail_query_count_is_constant(busy_world):
     w = busy_world
-    counts = {pid: _count(w['c'], f'/products/{pid}', w['h'])[0] for pid in w['pids'][:6]}
+    results = {pid: _count(w['c'], f'/products/{pid}', w['h']) for pid in w['pids'][:6]}
+    counts = {pid: result[0] for pid, result in results.items()}
+    _report_unit_timing('detail (six different products)', {pid: (result[0], result[2]) for pid, result in results.items()})
     assert len(set(counts.values())) == 1, counts
 
 
 def test_list_issues_one_favorites_query_not_one_per_row(busy_world):
     w = busy_world
+    started = time.perf_counter()
     with query_counter.count_queries(any_thread=True) as log:
-        w['c'].get(BASE + '/products?limit=36', headers=w['h'])
+        response = w['c'].get(BASE + '/products?limit=36', headers=w['h'])
+    assert response.status_code == 200, response.text
     fav = [s for s in log.statements if 'FROM favorites' in s]
+    print(f'\nfavorites measurement (36 products): {log.count} SQL, {len(fav)} favorites SQL, {(time.perf_counter() - started) * 1000:.2f} ms')
     assert len(fav) == 1, fav
 
 
@@ -102,6 +127,26 @@ def _rows(plan):
     return [int(x) for x in re.findall(r'actual time=[\d.]+\.\.[\d.]+ rows=(\d+)', plan)]
 
 
+def _plan_ms(plan):
+    """Maximum actual end time emitted by MySQL EXPLAIN ANALYZE, in ms."""
+    ends = [float(x) for x in re.findall(r'actual time=[\d.]+\.\.([\d.]+)', plan)]
+    return max(ends, default=0.0)
+
+
+def _report_live_timing(name, plans, elapsed_ms):
+    details = ', '.join(
+        f'rows={max(_rows(plan), default=0)}, explain={_plan_ms(plan):.2f} ms'
+        for _, plan in plans
+    )
+    print(f'\n{name} measurement (current optimized MySQL): service={elapsed_ms:.2f} ms; {details}')
+
+
+def _measured_plans(fn):
+    started = time.perf_counter()
+    plans = _plans(fn)
+    return plans, (time.perf_counter() - started) * 1000
+
+
 def _is_count(stmt):
     return 'count(' in stmt.lower()
 
@@ -123,19 +168,25 @@ def _user_id():
 @live
 def test_category_page_plan():
     from app.modules.products import service
-    _assert_page_queries_are_indexed(_plans(lambda db: service.products(db, _user_id(), 1, 20, category_id=3)), 100)
+    plans, elapsed = _measured_plans(lambda db: service.products(db, _user_id(), 1, 20, category_id=3))
+    _report_live_timing('category page', plans, elapsed)
+    _assert_page_queries_are_indexed(plans, 100)
 
 
 @live
 def test_newest_page_plan():
     from app.modules.products import service
-    _assert_page_queries_are_indexed(_plans(lambda db: service.products(db, _user_id(), 1, 20)), 100)
+    plans, elapsed = _measured_plans(lambda db: service.products(db, _user_id(), 1, 20))
+    _report_live_timing('newest page', plans, elapsed)
+    _assert_page_queries_are_indexed(plans, 100)
 
 
 @live
 def test_search_page_plan_uses_index_order():
     from app.modules.products import service
-    _assert_page_queries_are_indexed(_plans(lambda db: service.products(db, _user_id(), 1, 20, search='wireless')), 2000)
+    plans, elapsed = _measured_plans(lambda db: service.products(db, _user_id(), 1, 20, search='wireless'))
+    _report_live_timing('search page', plans, elapsed)
+    _assert_page_queries_are_indexed(plans, 2000)
 
 
 @live
@@ -143,18 +194,22 @@ def test_keyset_deep_page_plan_examines_only_the_page():
     from app.modules.products import service
     holder = {}
     _plans(lambda db: holder.setdefault('cursor', service.products(db, _user_id(), 899, 20)['next_cursor']))
-    plans = _plans(lambda db: service.products(db, _user_id(), 1, 20, cursor=holder['cursor']))
+    plans, elapsed = _measured_plans(lambda db: service.products(db, _user_id(), 1, 20, cursor=holder['cursor']))
+    _report_live_timing('keyset page after page 899', plans, elapsed)
     _assert_page_queries_are_indexed(plans, 100)      # OFFSET page 900 examines 18,000 rows; the cursor page 20
 
 
 @live
 def test_my_orders_page_plan():
     from app.modules.orders import service
-    _assert_page_queries_are_indexed(_plans(lambda db: service.list_orders(db, _user_id(), 1, 10)), 100)
+    plans, elapsed = _measured_plans(lambda db: service.list_orders(db, _user_id(), 1, 10))
+    _report_live_timing('my-orders page', plans, elapsed)
+    _assert_page_queries_are_indexed(plans, 100)
 
 
 @live
 def test_detail_plan_is_a_primary_key_lookup():
     from app.modules.products import service
-    plans = _plans(lambda db: service.product(db, 12345, _user_id(), False))
+    plans, elapsed = _measured_plans(lambda db: service.product(db, 12345, _user_id(), False))
+    _report_live_timing('product detail by primary key', plans, elapsed)
     assert plans and all('Table scan' not in plan for _, plan in plans)
