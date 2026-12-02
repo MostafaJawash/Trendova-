@@ -4,12 +4,14 @@ import logging
 from datetime import datetime
 
 import pika
-from sqlalchemy import select
+from sqlalchemy import select, func
 from sqlalchemy import text
 
 from app.core.config import settings
 from app.core.database import SessionLocal
 from app.modules.orders.models import OutboxEvent
+from app.core.logging_json import correlation_id, log_extra
+from app.core.observability import OUTBOX, OUTBOX_PENDING, INSTANCE
 
 log = logging.getLogger(__name__)
 EXCHANGE = 'orders'; DLX = 'orders.dlx'; QUEUE = 'email.order_created'; DEAD = 'email.dead'
@@ -33,17 +35,20 @@ def declare(channel):
             'x-dead-letter-routing-key': 'email',
         })
 
-def publish(payload: dict):
+def publish(payload: dict, cid=''):
     connection = _connection()
     try:
         channel = connection.channel(); declare(channel); channel.confirm_delivery()
+        payload={**payload,'correlation_id':cid or payload.get('correlation_id','')}
         channel.basic_publish(EXCHANGE, 'email', json.dumps(payload, default=str).encode('utf-8'),
-            properties=pika.BasicProperties(delivery_mode=2, content_type='application/json'))
+            properties=pika.BasicProperties(delivery_mode=2, content_type='application/json',headers={'x-correlation-id':payload['correlation_id']}))
     finally:
         connection.close()
 
 def enqueue_in_transaction(db, event_type: str, payload: dict):
-    db.add(OutboxEvent(event_type=event_type, payload=json.dumps(payload, default=str)))
+    cid=correlation_id.get(); payload={**payload,'correlation_id':cid}
+    db.add(OutboxEvent(event_type=event_type, payload=json.dumps(payload, default=str),correlation_id=cid))
+    OUTBOX.labels('pending',INSTANCE).inc()
 
 def dispatch_outbox(limit=100):
     """Best-effort publisher, serialized across API replicas with a DB lock.
@@ -60,13 +65,15 @@ def dispatch_outbox(limit=100):
             if acquired != 1:
                 return 0
         rows = db.scalars(select(OutboxEvent).where(OutboxEvent.published_at.is_(None)).order_by(OutboxEvent.id).limit(limit)).all()
+        OUTBOX_PENDING.labels(INSTANCE).set(db.scalar(select(func.count()).select_from(OutboxEvent).where(OutboxEvent.published_at.is_(None))) or 0)
         for row in rows:
             try:
-                publish(json.loads(row.payload))
+                publish(json.loads(row.payload),row.correlation_id or '')
                 row.published_at = datetime.utcnow()
                 row.attempts += 1
                 db.commit()
-                log.info('Published outbox event %s', row.id)
+                OUTBOX.labels('published',INSTANCE).inc()
+                log.info('Published outbox event',extra=log_extra('outbox_published',correlation_id=row.correlation_id or '',order_id=json.loads(row.payload).get('order',{}).get('id')))
             except Exception:
                 row.attempts += 1; db.commit()
                 log.warning('RabbitMQ unavailable; outbox event %s remains pending', row.id, exc_info=True)

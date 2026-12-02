@@ -27,6 +27,7 @@ ENV/
 
 # Logs
 *.log
+.codex-logs/*.exit
 uploads/
 loadtest/results/
 docs/req5/results/

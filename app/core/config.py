@@ -45,7 +45,7 @@ class Settings(BaseSettings):
     email_delivery_mode: str = 'queue'          # queue is production; inline exists only for latency tests
     smtp_host: str = 'mailpit'; smtp_port: int = 1025
     smtp_user: str = ''; smtp_password: str = ''; smtp_from: str = 'noreply@trendova.local'
-    smtp_starttls: bool = False; smtp_timeout_seconds: float = 10.0
+    smtp_starttls: bool = False; smtp_ssl: bool = False; smtp_timeout_seconds: float = 10.0
     pusher_app_id: str = 'trendova'; pusher_key: str = 'trendova-key'; pusher_secret: str = 'trendova-secret'
     pusher_host: str = 'soketi'; pusher_port: int = 6001; pusher_scheme: str = 'http'
     @property

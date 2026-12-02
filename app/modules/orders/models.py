@@ -95,6 +95,7 @@ class OutboxEvent(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     event_type = Column(String(80), nullable=False)
     payload = Column(Text, nullable=False)
+    correlation_id = Column(String(64), nullable=True)
     published_at = Column(DateTime, nullable=True)
     attempts = Column(Integer, nullable=False, default=0)
     created_at = Column(DateTime, nullable=False, server_default=func.current_timestamp())

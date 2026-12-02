@@ -3,6 +3,7 @@ from sqlalchemy import Integer
 from sqlalchemy.dialects import mysql
 from sqlalchemy.orm import declarative_base, sessionmaker
 from app.core.config import settings
+from app.core.observability import DB_FALLBACK, INSTANCE
 kwargs = {'connect_args': {'check_same_thread': False}} if settings.sqlalchemy_url.startswith('sqlite') else {'pool_pre_ping': True}
 engine = create_engine(settings.sqlalchemy_url, **kwargs)
 if engine.dialect.name=='mysql':
@@ -19,7 +20,15 @@ SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, expi
 replica_engine = None
 SessionReplica = None
 if settings.use_read_replica and settings.replica_url and engine.dialect.name == 'mysql':
-    replica_engine = create_engine(settings.replica_url, pool_pre_ping=True, connect_args={'connect_timeout': 2})
+    replica_engine = create_engine(
+        settings.replica_url,
+        pool_pre_ping=True,
+        connect_args={
+            'connect_timeout': 2,
+            'read_timeout': 2,
+            'write_timeout': 2,
+        },
+    )
     @event.listens_for(replica_engine, 'connect')
     def _utc_replica_connection(connection, _):
         cursor = connection.cursor()
@@ -51,6 +60,7 @@ def replica_session_or_none():
         db.connection()
         return db
     except Exception as exc:
+        DB_FALLBACK.labels(type(exc).__name__,INSTANCE).inc()
         _replica_down_until = _time.monotonic() + REPLICA_BREAKER_SECONDS
         _log.warning('Read replica unavailable (%s); using the primary for %.0fs', type(exc).__name__, REPLICA_BREAKER_SECONDS)
         try: db.close()

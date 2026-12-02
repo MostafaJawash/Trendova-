@@ -3,6 +3,7 @@ import time
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import uuid4
+from sqlalchemy.exc import SQLAlchemyError
 from app.core.errors import AppError
 from app.core.schemas import paginate
 from app.integrations.inventory import gateway as inventory_gateway
@@ -14,6 +15,7 @@ from app.modules.products import service as products
 from app.modules.notifications import service as notifications
 from app.modules.users import service as users
 from app.core import queue, realtime
+from app.core.logging_json import log_extra
 
 log=logging.getLogger(__name__)
 def has_orders(db,user_id):return repo.has_orders(db,user_id)
@@ -27,7 +29,12 @@ def top_products(db):
     if raw:
         try:return json.loads(raw)
         except ValueError:pass
-    data=[{'product_id':r[0],'name':r[1],'quantity':int(r[2])} for r in repo.top_products(db)]
+    try:
+        data=[{'product_id':r[0],'name':r[1],'quantity':int(r[2])} for r in repo.top_products(db)]
+    except SQLAlchemyError:
+        db.rollback()
+        log.warning('Top-products aggregate timed out; returning an empty dashboard section')
+        return []
     rds.call('set',rds.key(TOP_PRODUCTS_KEY),json.dumps(data),ex=TOP_PRODUCTS_TTL,default=None)
     return data
 def stats(db):
@@ -73,6 +80,7 @@ def create(db,user_id,data):
         from app.worker import send_email
         send_email(payload)
     realtime.publish('private-admin-orders','order.created',result)
+    log.info('Order created',extra=log_extra('order_created',user_id=user_id,order_id=order.id))
     return result
 def list_orders(db,user_id,page,limit,status=None,filter_user_id=None):
     rows,total=repo.list_orders(db,user_id,page,limit,status,filter_user_id)

@@ -32,4 +32,32 @@ req5-demo-quick:
 req5-down:
 	docker compose down
 
-.PHONY: phase1 phase2 bench-final demo demo-quick demo-saved req4-test req4-demo req4-demo-quick req5-up req5-test req5-demo req5-demo-quick req5-down
+obs-up:
+	docker compose -p trendova-req3 --profile req4 --profile test --profile obs up -d --build --scale app=3 --scale worker=3
+obs-test:
+	docker compose -p trendova-req3 --profile req4 --profile test --profile obs run --rm --no-deps tester tests/req6 -m req6 -v -s
+req6-demo:
+	$(PY) scripts/demo_req6.py
+req6-demo-quick:
+	$(PY) scripts/demo_req6.py --quick
+obs-down:
+	docker compose -p trendova-req3 --profile req4 --profile test --profile obs stop
+
+.PHONY: phase1 phase2 bench-final demo demo-quick demo-saved req4-test req4-demo req4-demo-quick req5-up req5-test req5-demo req5-demo-quick req5-down obs-up obs-test req6-demo req6-demo-quick obs-down
+
+.PHONY: zabbix-up zabbix-setup zabbix-status zabbix-verify-scope zabbix-down
+
+zabbix-up:
+	docker compose -p trendova-req3 -f docker-compose.zabbix.yml up -d
+
+zabbix-setup:
+	python scripts/zabbix_setup.py
+
+zabbix-status:
+	python scripts/zabbix_setup.py --status
+
+zabbix-verify-scope:
+	python scripts/zabbix_setup.py --verify-scope
+
+zabbix-down:
+	docker compose -p trendova-req3 -f docker-compose.zabbix.yml stop

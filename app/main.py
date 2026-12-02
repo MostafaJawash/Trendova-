@@ -2,6 +2,7 @@ import asyncio
 import logging
 import time
 import socket
+import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import Depends, FastAPI, Request, Response
@@ -23,6 +24,11 @@ from app.modules.notifications import router as notifications_router
 from app.modules.dashboard import router as dashboard_router
 from app.modules.broadcasting import router as broadcasting_router
 from app.integrations.inventory.gateway import configure_gateway, close_gateway
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+from app.core.logging_json import configure_logging, correlation_id, log_extra
+from app.core.observability import HTTP_REQUESTS, HTTP_DURATION, HTTP_INFLIGHT, INSTANCE
+
+configure_logging('app')
 
 log=logging.getLogger(__name__)
 
@@ -78,9 +84,23 @@ async def lifespan(app:FastAPI):
 app=FastAPI(title='Trendova API v1',version='v1',lifespan=lifespan,openapi_tags=[{'name':name} for name in ('health','auth','users','categories','products','favorites','orders','notifications','dashboard')])
 app.middleware('http')(security_headers)
 @app.middleware('http')
-async def instance_header(request: Request, call_next):
-    response = await call_next(request)
+async def request_observability(request: Request, call_next):
+    cid=request.headers.get('x-correlation-id') or str(uuid.uuid4())
+    token=correlation_id.set(cid); started=time.perf_counter(); HTTP_INFLIGHT.labels(INSTANCE).inc()
+    log.info('Request started',extra=log_extra('request_started',method=request.method,path=request.url.path))
+    status=500
+    try:
+        response = await call_next(request); status=response.status_code
+    finally:
+        duration=time.perf_counter()-started
+        route=getattr(request.scope.get('route'),'path',request.url.path)
+        HTTP_REQUESTS.labels(request.method,route,str(status),INSTANCE).inc()
+        HTTP_DURATION.labels(request.method,route,INSTANCE).observe(duration)
+        HTTP_INFLIGHT.labels(INSTANCE).dec()
+        log.info('Request finished',extra=log_extra('request_finished',method=request.method,path=route,status=status,duration_ms=round(duration*1000,3)))
+    response.headers['X-Correlation-ID'] = cid
     response.headers['X-Instance'] = socket.gethostname()
+    correlation_id.reset(token)
     return response
 if settings.gzip_enabled:
     from starlette.middleware.gzip import GZipMiddleware
@@ -119,6 +139,9 @@ async def unexpected_error(_:Request,e:Exception):
 
 @app.get('/health',tags=['health'],summary='Health check',description='Application is serving requests.',response_model=dict)
 def health():return {'status':'ok'}
+
+@app.get('/metrics',include_in_schema=False)
+def metrics(): return Response(generate_latest(),media_type=CONTENT_TYPE_LATEST)
 
 from app.core.dependencies import admin as _admin_dep
 from app.core import cache as _cache, redis as _rds

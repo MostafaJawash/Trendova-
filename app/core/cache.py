@@ -15,6 +15,8 @@ import threading
 import time
 from app.core import redis as rds
 from app.core.config import settings
+from app.core.observability import CACHE, INSTANCE
+from app.core.logging_json import log_extra
 
 log = logging.getLogger(__name__)
 _ERR = object()          # sentinel: Redis could not be asked (distinct from "key missing" = None)
@@ -27,6 +29,9 @@ _pending_detail = set()  # detail keys whose DELETE failed
 def stat(name, n=1):
     with _lock:
         STATS[name] += n
+    if name in ('hit','miss','bypass'):
+        CACHE.labels(name,INSTANCE).inc(n)
+        log.debug('Cache operation',extra=log_extra('cache_operation',status=name))
 
 
 def stats():

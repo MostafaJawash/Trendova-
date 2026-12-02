@@ -6,11 +6,6 @@ import app.core.model_registry  # registers tables
 
 log=logging.getLogger(__name__)
 log.setLevel(logging.INFO)
-if not log.handlers:
-    handler=logging.StreamHandler()
-    handler.setFormatter(logging.Formatter('%(levelname)s:%(name)s:%(message)s'))
-    log.addHandler(handler)
-log.propagate=False
 # Req 3: performance indexes (idempotent; fresh databases also get them from the model definitions)
 PERF_INDEXES=[
     ('products','idx_products_active_created','is_active, created_at, id'),
@@ -22,6 +17,7 @@ ADDITIONS={
     'products':{'is_active':"BOOLEAN NOT NULL DEFAULT 1"},
     'orders':{'reservation_id':"VARCHAR(36) NULL"},
     'order_items':{'product_name':"VARCHAR(200) NULL"},
+    'outbox':{'correlation_id':"VARCHAR(64) NULL"},
 }
 
 def migrate():

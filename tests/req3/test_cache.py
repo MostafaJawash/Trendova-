@@ -19,21 +19,41 @@ def _redis(*args):
     return live.docker('exec', live.cname('redis'), 'redis-cli', *args).stdout.strip()
 
 
+def _timed_get(client, url, headers):
+    """Return the response and its end-to-end client-side latency in milliseconds.
+
+    This is deliberately diagnostic output rather than a performance assertion:
+    one request is too noisy to make a reliable speed threshold in CI.
+    """
+    started = time.perf_counter()
+    response = client.get(url, headers=headers)
+    return response, (time.perf_counter() - started) * 1000
+
+
 def test_first_miss_then_hit_then_miss_after_update(api):
     admin = api.admin(); pid, cat = api.new_product(admin, price='10.00')
     _, user = api.new_user()
     url = f'/products?category={cat}&limit=20'
-    r1 = api.c.get(url, headers=user); r2 = api.c.get(url, headers=user)
+    r1, list_miss_ms = _timed_get(api.c, url, user)
+    r2, list_hit_ms = _timed_get(api.c, url, user)
     assert (r1.headers['x-cache'], r2.headers['x-cache']) == ('MISS', 'HIT')
     assert r1.content == r2.content
     api.edit_price(admin, pid, '11.00')
-    r3 = api.c.get(url, headers=user)
+    r3, list_after_invalidation_ms = _timed_get(api.c, url, user)
     assert r3.headers['x-cache'] == 'MISS' and r3.json()['items'][0]['price'] == '11.00'
-    d1 = api.c.get(f'/products/{pid}', headers=user); d2 = api.c.get(f'/products/{pid}', headers=user)
+    d1, detail_miss_ms = _timed_get(api.c, f'/products/{pid}', user)
+    d2, detail_hit_ms = _timed_get(api.c, f'/products/{pid}', user)
     assert d1.headers['x-cache'] in ('MISS', 'HIT') and d2.headers['x-cache'] == 'HIT'
     api.edit_price(admin, pid, '12.00')
-    d3 = api.c.get(f'/products/{pid}', headers=user)
+    d3, detail_after_invalidation_ms = _timed_get(api.c, f'/products/{pid}', user)
     assert d3.headers['x-cache'] == 'MISS' and d3.json()['price'] == '12.00'
+    print(
+        '\ncache timings (client-side; informational, not a benchmark): '
+        f'list MISS={list_miss_ms:.2f} ms, HIT={list_hit_ms:.2f} ms, '
+        f'MISS after invalidation={list_after_invalidation_ms:.2f} ms | '
+        f'detail MISS={detail_miss_ms:.2f} ms, HIT={detail_hit_ms:.2f} ms, '
+        f'MISS after invalidation={detail_after_invalidation_ms:.2f} ms'
+    )
 
 
 def test_stock_is_never_served_from_cache(api):
